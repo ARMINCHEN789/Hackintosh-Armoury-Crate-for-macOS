@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleExecutable</key>
+	<string>AuraSMBus</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.vk.AuraSMBus</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>AuraSMBus</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1.1</string>
+	<key>CFBundleVersion</key>
+	<string>3</string>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IOPCIFamily</key>
+		<string>2.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.libkern</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.mach</key>
+		<string>20.0</string>
+		<key>com.apple.kpi.unsupported</key>
+		<string>20.0</string>
+	</dict>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>AuraSMBusController</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>com.vk.AuraSMBus</string>
+			<key>IOClass</key>
+			<string>com_vk_AuraSMBusDriver</string>
+			<key>IOPCIMatch</key>
+			<string>0x7aa38086 0x7a238086 0x7f238086 0x9da38086 0xa3a38086 0xa3238086 0x06a38086 0x43a38086 0xa0a38086</string>
+			<key>IONameMatch</key>
+			<array>
+				<string>pci8086,7aa3</string>
+				<string>pci8086,43a3</string>
+				<string>pci8086,a0a3</string>
+				<string>pci8086,9da3</string>
+				<string>pci8086,a323</string>
+				<string>pciclass,0c0500</string>
+				<string>pci8086,06a3</string>
+				<string>pci8086,7a23</string>
+				<string>pci8086,7f23</string>
+				<string>pci8086,a3a3</string>
+			</array>
+			<key>IOProbeScore</key>
+			<integer>1000000</integer>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+			<key>IOUserClientClass</key>
+			<string>com_vk_AuraSMBusUC</string>
+		</dict>
+	</dict>
+</dict>
+</plist>
