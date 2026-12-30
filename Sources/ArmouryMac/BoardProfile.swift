@@ -22,7 +22,7 @@ struct BoardProfile: Equatable {
         let key: String
         let name: String
         let badge: String       // ROG STRIX / TUF / PRIME ...
-        let argbHeaders: Int    // 5V ARGB Gen2 接口数
+        let argbHeaders: Int    // 5V ARGB Gen2 接口数（可定址 WS2812B 灯条，+5V/Data/GND）
         let rgbHeaders: Int     // 12V RGB 接口数
         let onboardLEDs: Int    // 板载灯效区 LED 数
         let notes: [String]     // 该板功能面说明

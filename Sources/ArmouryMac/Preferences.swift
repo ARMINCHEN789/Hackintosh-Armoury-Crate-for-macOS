@@ -243,7 +243,7 @@ struct SettingsWindowView: View {
     @AppStorage("ArmouryMac.sampleInterval") private var sampleInterval = 1.0
     @AppStorage("ArmouryMac.tempAlertEnabled") private var tempAlertEnabled = false
     @AppStorage("ArmouryMac.tempAlertC") private var tempAlertC = 85.0
-    @AppStorage("ArmouryMac.auraRestoreOnLaunch") private var restoreOnLaunch = false
+    @AppStorage("ArmouryMac.auraRestoreOnLaunch") private var restoreOnLaunch = true
     @AppStorage("ArmouryMac.auraResendOnWake") private var resendOnWake = true
     @AppStorage("ArmouryMac.auraOneKeySync") private var oneKeySync = true
     @AppStorage("ArmouryMac.menuBarMetric") private var menuBarMetric = "none"

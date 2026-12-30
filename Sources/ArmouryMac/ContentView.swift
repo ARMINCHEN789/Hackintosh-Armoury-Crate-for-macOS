@@ -2624,9 +2624,9 @@ struct AuraView: View {
                         .padding(14).rogCard()
                         VStack(alignment: .leading, spacing: 6) {
                             Text("同步说明").font(.system(size: 12, weight: .bold))
-                            Text("AURA LED 控制器（0x0B05:0x18F3，固件 AULA3-6K75-0309）通过 65 字节 0xEC HID Report 写入：DIRECT 0 为主板板载灯区（20 颗，12V RGB 接口与板载共用）、DIRECT 1 / 2 / 3 为 ADD GEN2_1 / 2 / 3（5V 可寻址，各 120 颗）。内存灯效走 SMBus（Intel PCH 600 系 7AA3 / 700 系 7A23 + AuraSMBus 内核驱动），协议与 OpenRGB 一致。整体板块一键同步全部通道。")
+                            Text("AURA LED 控制器（0x0B05:0x18F3，固件 AULA3-6K75-0309）通过 65 字节 0xEC HID Report 写入：DIRECT 0 为主板板载灯区（20 颗，12V RGB 接口与板载共用）、DIRECT 1 / 2 / 3 为 ADD GEN2_1 / 2 / 3（5V WS2812B 可定址灯条，+5V / Data / Ground 三针，各 120 颗，由板载 Aura 控制器输出 WS2812B 时序）。内存灯效走 SMBus（Intel PCH 600 系 7AA3 / 700 系 7A23 + AuraSMBus 内核驱动），协议与 OpenRGB 一致。整体板块一键同步全部通道。")
                                 .font(.system(size: 10)).foregroundColor(Pal.text2).lineSpacing(4)
-                            Text("动态灯效说明：板载灯内置支持 静态 / 呼吸 / 闪烁 / 光谱循环 / 彩虹 / 追逐渐变 / 光谱追逐渐变 / 追逐 / 星空 / 雨滴（与 Windows Armoury Crate 的 MBLedSDK 模式表一致；彩色循环与星夜不写颜色包以免被打断成全灭）。光谱呼吸 / 光谱追逐 / 光谱波浪 / 彩虹脉冲 / 音乐 由 App 端软件渲染。5V ADD GEN2 口实测不吃 0x36 颜色包，所有灯效统一按 120ms 节奏逐帧 EC 40 直控写入（每包读 HID 应答），与板载灯同步。")
+                            Text("动态灯效说明：板载灯内置支持 静态 / 呼吸 / 闪烁 / 光谱循环 / 彩虹 / 追逐渐变 / 光谱追逐渐变 / 追逐 / 星空 / 雨滴（与 Windows Armoury Crate 的 MBLedSDK 模式表一致；彩色循环与星夜不写颜色包以免被打断成全灭）。光谱呼吸 / 光谱追逐 / 光谱波浪 / 彩虹脉冲 / 音乐 由 App 端软件渲染。5V ADD GEN2（WS2812B）口实测不吃 0x36 颜色包，所有灯效统一按 120ms 节奏逐帧 EC 40 直控写入（每包读 HID 应答），与板载灯同步。")
                                 .font(.system(size: 10)).foregroundColor(Pal.text2).lineSpacing(4)
                         }
                         .padding(14).rogCard()

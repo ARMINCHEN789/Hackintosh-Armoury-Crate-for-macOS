@@ -8,7 +8,8 @@ import Foundation
 //   注意 4/13 写入 0x36 颜色包会被打断成全灭（见 AuraEffect.writesColorPacket）。
 //   以下 5 个在板载固件上无内置反应，改由 App 软件渲染（direct 0，20 颗 LED，120ms 一帧 + 每包读应答）：
 //   光谱呼吸(6) / 光谱追逐(10) / 光谱波浪(11) / 彩虹脉冲(12) / 音乐(14)。
-//   5V ADD GEN2_1/2/3（direct 1/2/3，各 120 颗）不吃 0x36 颜色包，所有灯效统一走本帧引擎。
+//   5V ADD GEN2_1/2/3（direct 1/2/3，接 WS2812B 可定址灯条，各 120 颗）不吃 0x36 颜色包，所有灯效统一走本帧引擎。
+//   WS2812B 的 +5V / Data / Ground 三针时序由主板 AURA USB 控制器内部产生，macOS 侧只需按通道写入 RGB 帧。
 
 public enum AuraSoftwarePatterns {
     /// 固件内置模式无反应、需要软件渲染的灯效集合

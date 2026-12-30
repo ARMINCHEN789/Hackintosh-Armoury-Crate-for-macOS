@@ -236,9 +236,9 @@ public enum AuraUSBControllerError: Error {
 public enum AuraZone: Int, CaseIterable, Identifiable {
     case all = -1
     case mainboard = 0
-    case argb1 = 1      // ADD GEN2_1（direct 通道 1）
-    case argb2 = 2      // ADD GEN2_2（direct 通道 2）
-    case argb3 = 5      // ADD GEN2_3（direct 通道 3）
+    case argb1 = 1      // ADD GEN2_1（5V WS2812B 可定址，direct 通道 1）
+    case argb2 = 2      // ADD GEN2_2（5V WS2812B 可定址，direct 通道 2）
+    case argb3 = 5      // ADD GEN2_3（5V WS2812B 可定址，direct 通道 3）
     case rgb12 = 3      // 12V RGB 接口（与板载灯区同通道，配置镜像）
     case memory = 4     // 内存灯效（SMBus ENE，独立控制器）
 
@@ -260,9 +260,9 @@ public enum AuraZone: Int, CaseIterable, Identifiable {
         switch self {
         case .all: return "ALL CHANNELS · 一键同步"
         case .mainboard: return "DIRECT 0 · 板载灯区"
-        case .argb1: return "DIRECT 1 · 5V ADD GEN2_1"
-        case .argb2: return "DIRECT 2 · 5V ADD GEN2_2"
-        case .argb3: return "DIRECT 3 · 5V ADD GEN2_3"
+        case .argb1: return "DIRECT 1 · 5V WS2812B ADD GEN2_1"
+        case .argb2: return "DIRECT 2 · 5V WS2812B ADD GEN2_2"
+        case .argb3: return "DIRECT 3 · 5V WS2812B ADD GEN2_3"
         case .rgb12: return "12V RGB HEADER · 与板载灯区同通道"
         case .memory: return "SMBUS · ENE DRAM RGB"
         }
@@ -280,7 +280,7 @@ public enum AuraZone: Int, CaseIterable, Identifiable {
         }
     }
 
-    /// direct 通道号（0=板载，1/2/3=ADD GEN2_1/2/3，各 120 颗）
+    /// direct 通道号（0=板载 20 颗，1/2/3=ADD GEN2_1/2/3，5V WS2812B 可定址灯条，各 120 颗）
     public var directChannel: UInt8? {
         switch self {
         case .mainboard, .rgb12: return 0
@@ -294,7 +294,7 @@ public enum AuraZone: Int, CaseIterable, Identifiable {
     /// 走 Aura USB 控制器的灯效通道（内存走 SMBus，不在其中）
     public var channels: [UInt8] {
         switch self {
-        case .all: return [0, 1, 2]
+        case .all: return [0, 1, 2, 3]
         case .mainboard, .rgb12: return [0]
         case .argb1: return []
         case .argb2: return []
@@ -322,16 +322,29 @@ public enum AuraConnectedDeviceType {
 public struct AuraUSBDeviceConfiguration {
     private let data: Data
     
+    /// IOHIDDeviceGetReport 返回的 0xB0 应答不含 ReportID 字节：
+    /// 布局为 `30 00 00 <config_table 60B>`，对应 OpenRGB 的 `EC 30 00 00 <config_table>`。
+    /// OpenRGB 从 buf[4] 起拷贝配置表，因此这里要跳过前 3 字节，否则所有字段错位。
     public init(data: Data) {
-        self.data = data
+        if data.count >= 64 && data[0] == 0x30 && data[1] == 0x00 && data[2] == 0x00 {
+            // 必须用 subdata(in:) 生成 startIndex=0 的新 Data；dropFirst 会得到 startIndex=3 的切片，
+            // 后续用 data[0x02] 绝对下标访问会越界陷阱。
+            self.data = data.subdata(in: 3..<data.count)
+        } else {
+            self.data = data
+        }
     }
     
+    private func byte(_ i: Int) -> UInt8 {
+        data.indices.contains(i) ? data[i] : 0
+    }
+
     public var addressableChannelCount: UInt8 {
-        data[0x02]
+        byte(0x02)
     }
     
     public var mainboardLEDCount: UInt8 {
-        data[0x1b]
+        byte(0x1b)
     }
     
     private func offsetForDevice(at index: UInt8) -> Int {
@@ -339,8 +352,7 @@ public struct AuraUSBDeviceConfiguration {
     }
     
     public func addressableLEDCount(at index: UInt8) -> UInt8 {
-        let offset = offsetForDevice(at: index)
-        return data[offset + 0x0]
+        byte(offsetForDevice(at: index))
     }
     
     public var rootDevice: AuraConnectedDevice {
@@ -376,8 +388,21 @@ public class AuraUSBController {
     // 最近一次读到的 0xB0 配置表原始数据（自动适配依据）
     private var lastConfigData: Data?
 
+    /// 固件实际通道布局：逻辑通道（UI 用的 0=板载、1/2/3=ADD GEN2）→ 硬件通道号。
+    /// AULA3-AR32（Z690-E 等 Gen2 主板）与旧固件映射相反，必须由固件探测决定。
+    private struct ChannelLayout {
+        var directMap: [UInt8] = [0, 1, 2, 3]
+        var effectMap: [UInt8] = [0, 1, 2, 3]
+        var allEffects: [UInt8] = [0, 1, 2, 3]
+        var fixedLEDs: Int = 0
+        var gen2: Bool = false
+    }
+    private static var cachedLayout: ChannelLayout?
+    private var layout = ChannelLayout()
+
     public init(device: HIDDevice) {
         self.device = device
+        if let cached = Self.cachedLayout { layout = cached }
     }
 
     // MARK: - 自动适配（配置表实测值，解析失败回退安全默认值）
@@ -388,7 +413,9 @@ public class AuraUSBController {
     }
 
     /// 板载灯区 LED 数（2...20，默认 8）。上限 20 是 0x36 命令 65 字节的硬限制。
+    /// 优先使用 0x31/0xB1 通道查询到的固定区 LED 总数（AULA3-AR32 为 1+1+1+17=20）。
     public func onboardLEDCount() -> Int {
+        if layout.fixedLEDs > 0 { return min(20, layout.fixedLEDs) }
         let v = lastConfigData.map { validated(AuraUSBDeviceConfiguration(data: $0).mainboardLEDCount, in: 2...20, fallback: 8) }
         return v ?? 8
     }
@@ -404,6 +431,72 @@ public class AuraUSBController {
     public func addressableLEDCount(_ index: UInt8) -> Int {
         let v = lastConfigData.map { validated(AuraUSBDeviceConfiguration(data: $0).addressableLEDCount(at: index), in: 8...240, fallback: 120) }
         return v ?? 120
+    }
+
+    // MARK: - Gen1 / 通道布局自动探测（对齐 OpenRGB AuraMainboardController）
+
+    /// 切换固件到 Gen1 协议（EC 52 53 00 01）。OpenRGB 在 AURA LED 控制器初始化时必发，
+    /// 之后所有 direct 帧（EC 40）与内置模式命令（EC 35/36/3F）才按 Gen1 语义解释。
+    private func setGen1() throws {
+        try send(commandBytes: [AuraCommand, 0x52, 0x53, 0x00, 0x01])
+        // 固件对该命令不保证单独回包，不能做阻塞式 GetReport（会永久挂起），只等待生效
+        usleep(60_000)
+    }
+
+    /// 读取固件通道描述（EC 31 <ch> + EC B1）。
+    /// 应答：`EC 31 <ch> <type> 00 <maxLEDs> ...`，type 0x10=FIXED、0x20=ADDRESSABLE，低 4 位为接口序号。
+    private func readChannelInfo() -> [(ch: UInt8, type: UInt8, idx: UInt8, leds: Int)] {
+        var out: [(ch: UInt8, type: UInt8, idx: UInt8, leds: Int)] = []
+        for ch in UInt8(0)..<16 {
+            readAck()
+            _ = try? send(commandBytes: [AuraCommand, 0x31, ch])
+            usleep(25_000); readAck()
+            _ = try? send(commandBytes: [AuraCommand, 0xB1])
+            usleep(45_000)
+            let buf = readReportTimeout(ms: 120)
+            guard buf.count >= 6, buf[0] == 0x31, buf[1] == ch, buf[2] != 0 else { break }
+            out.append((ch, buf[2] & 0xF0, buf[2] & 0x0F, Int(buf[4])))
+        }
+        return out
+    }
+
+    /// 根据固件通道描述建立逻辑→硬件映射。
+    /// AULA3-AR32-0309（ROG STRIX Z690-E 等）：FIXED ch0..3（板载 20 灯，direct 4），
+    /// ADDRESSABLE ch4..6（ADD GEN2_1/2/3，各 120 灯，direct 0/1/2）。
+    private func refreshChannelLayout() {
+        if let cached = Self.cachedLayout { layout = cached; return }
+        let info = readChannelInfo()
+        let fixed = info.filter { $0.type == 0x10 }
+        let argb = info.filter { $0.type == 0x20 }.sorted { $0.idx < $1.idx }
+        if !argb.isEmpty && (argb.first!.ch >= 4 || fixed.count > 1) {
+            var e = [UInt8](repeating: 0, count: 4)
+            e[0] = fixed.first?.ch ?? 0
+            for i in 0..<3 {
+                e[i + 1] = i < argb.count ? argb[i].ch : UInt8(4 + i)
+            }
+            let all = (fixed.map { $0.ch } + argb.map { $0.ch }).sorted()
+            layout = ChannelLayout(directMap: [4, 0, 1, 2], effectMap: e,
+                                   allEffects: all.isEmpty ? [0, 1, 2, 3, 4, 5, 6] : all,
+                                   fixedLEDs: fixed.reduce(0) { $0 + $1.leds },
+                                   gen2: true)
+        } else if let raw = lastConfigData {
+            let cfg = AuraUSBDeviceConfiguration(data: raw)
+            let n = max(1, min(4, Int(cfg.addressableChannelCount)))
+            layout = ChannelLayout(directMap: [0, 1, 2, 3], effectMap: [0, 1, 2, 3],
+                                   allEffects: Array(UInt8(0)..<UInt8(1 + n)),
+                                   fixedLEDs: Int(cfg.mainboardLEDCount), gen2: false)
+        }
+        Self.cachedLayout = layout
+    }
+
+    private func hwDirect(_ logical: UInt8) -> UInt8 {
+        let i = Int(logical)
+        return (i >= 0 && i < layout.directMap.count) ? layout.directMap[i] : logical
+    }
+
+    private func hwEffect(_ logical: UInt8) -> UInt8 {
+        let i = Int(logical)
+        return (i >= 0 && i < layout.effectMap.count) ? layout.effectMap[i] : logical
     }
 
     /// 连接探测：固件版本字符串 + 实测通道 / LED 配置
@@ -431,11 +524,11 @@ public class AuraUSBController {
                              argbLEDs: argbLEDs)
     }
     
-    /// Direct 模式通道表：按控制器实测 LED 数动态生成（effect 通道 0=板载 direct 通道 4，1/2=ARGB direct 通道 0/1）
+    /// Direct 模式通道表（逻辑通道：0=板载、1/2/3=ADD GEN2_1/2/3，实际硬件号由 layout 映射）
     private func directChannelTable() -> [(effectChannel: UInt8, directChannel: UInt8, ledCount: Int)] {
-        var table = [(effectChannel: UInt8(0), directChannel: UInt8(4), ledCount: onboardLEDCount())]
+        var table = [(effectChannel: UInt8(0), directChannel: UInt8(0), ledCount: onboardLEDCount())]
         for i in 0..<addressableChannelCount() {
-            table.append((UInt8(i + 1), UInt8(i), addressableLEDCount(UInt8(i))))
+            table.append((UInt8(i + 1), UInt8(i + 1), addressableLEDCount(UInt8(i))))
         }
         return table
     }
@@ -524,15 +617,18 @@ public class AuraUSBController {
         print("✓ \(zone.title) -> \(effect.name), channels \(zone.channels.map(String.init).joined(separator: ","))")
     }
 
-    /// 全通道关灯：实测本机固件只把 ch0 写 mode 0 不会熄灯，
-    /// 必须三通道都写 mode 0 + 三通道黑色颜色包（0x36）+ commit 才全灭。
+    /// 全通道关灯：所有硬件 effect 通道写 mode 0 + 黑色颜色包（0x36）+ commit。
     private func applyOffAll() throws {
-        for ch in UInt8(0)...2 {
-            try setEffect(effect: .off, effectChannel: ch)
+        for hw in layout.allEffects {
+            try setEffectRaw(mode: 0, hardwareChannel: hw)
             Thread.sleep(forTimeInterval: 0.04)
-            let n = ch == 0 ? max(1, onboardLEDCount()) : 1
-            try setColors([CommandColor](repeating: .black, count: n),
-                          startLED: 0, channel: ch, isFixed: ch == 0)
+        }
+        let n = min(20, max(1, onboardLEDCount()))
+        try setColors([CommandColor](repeating: .black, count: n),
+                      startLED: 0, channel: 0, isFixed: true)
+        Thread.sleep(forTimeInterval: 0.04)
+        for _ in 0..<addressableChannelCount() {
+            try setColors([.black], startLED: 0, channel: 1, isFixed: false)
             Thread.sleep(forTimeInterval: 0.04)
         }
         try commit()
@@ -545,8 +641,8 @@ public class AuraUSBController {
         try openDevice()
         try send(commandBytes: [AuraCommand, 0x82]); readAck()
         _ = try getConfigurationTable(); readAck()
-        for ch in UInt8(0)...3 {
-            try setEffect(effect: .direct, effectChannel: ch)
+        for hw in layout.allEffects {
+            try setEffectRaw(mode: 0xFF, hardwareChannel: hw)
             readAck()
         }
         let targets: [(UInt8, Int)]
@@ -616,30 +712,43 @@ public class AuraUSBController {
     
     /// 读取 0xEC HID 输入应答。实测（AULA3-6K75-0309）：direct 流式帧必须一包一应答，
     /// 否则固件只认第一帧、灯会停在固定彩色。
-    private func readAck() {
-        usleep(8_000)
+    private func readReportTimeout(ms: Int = 120) -> [UInt8] {
+        let sem = DispatchSemaphore(value: 0)
         var buf = [UInt8](repeating: 0, count: AuraCommandLength)
         var len = AuraCommandLength
-        _ = IOHIDDeviceGetReport(device.device, kIOHIDReportTypeInput, CFIndex(AuraCommand), &buf, &len)
+        let dev = device.device
+        DispatchQueue.global(qos: .userInteractive).async {
+            _ = IOHIDDeviceGetReport(dev, kIOHIDReportTypeInput, CFIndex(AuraCommand), &buf, &len)
+            sem.signal()
+        }
+        guard sem.wait(timeout: .now() + .milliseconds(ms)) == .success else { return [] }
+        return Array(buf.prefix(len))
+    }
+
+    private func readAck(timeoutMs: Int = 120) {
+        usleep(6_000)
+        _ = readReportTimeout(ms: timeoutMs)
     }
 
     /// 软件动画：切换到 direct 模式（只在动画启动时执行一次）
-    /// 实测（AULA3-6K75-0309）：必须 ch0/1/2/3 全部切 direct(0xFF) 才接受 EC 40 帧。
-    /// direct 通道映射：0=板载灯（20 颗），1/2/3=ADD GEN2_1/2/3（各 120 颗）。
+    /// 实测（AULA3-AR32-0309）：切到 Gen1 后所有硬件 effect 通道都要写 direct(0xFF)，
+    /// 才接受 EC 40 direct 帧。AULA3-AR32 的实际通道：effect 0..3=FIXED、4..6=ADD GEN2_1/2/3，
+    /// direct 4=板载（20 颗）、0/1/2=ADD GEN2_1/2/3（各 120 颗）。
     public func prepareDirect(effectChannel: UInt8) throws {
         try openDevice()
         try send(commandBytes: [AuraCommand, 0x82]); readAck()
         _ = try getConfigurationTable(); readAck()
-        for ch in UInt8(0)...3 {
-            try setEffect(effect: .direct, effectChannel: ch)
+        for hw in layout.allEffects {
+            try setEffectRaw(mode: 0xFF, hardwareChannel: hw)
             readAck()
         }
     }
 
     /// 软件动画：写入一帧 direct 颜色（EC 40，按 20 颗分包，最后一包带 apply 位）
-    /// 每包之后读一次 HID 应答，保证固件真正提交这一帧。
+    /// channel 为逻辑通道（0=板载、1/2/3=ADD GEN2），内部映射到硬件 direct 通道。
     public func sendDirectFrame(colors: [CommandColor], channel: UInt8 = 0) throws {
         guard !colors.isEmpty else { return }
+        let hw = hwDirect(channel)
         let chunkSize = 20
         let chunks = colors.chunked(into: chunkSize)
         for (index, chunk) in chunks.enumerated() {
@@ -647,19 +756,19 @@ public class AuraUSBController {
             try send(commandBytes: [
                 AuraCommand,
                 0x40,
-                apply | channel,
+                apply | hw,
                 UInt8(index * chunkSize),
                 UInt8(chunk.count),
             ] + chunk.flatMap { [$0.r, $0.g, $0.b] })
             readAck()
         }
     }
-
+    
     private func setDirect(_ rgbs: [CommandColor], startLED: UInt8, channel: UInt8, apply: Bool) throws {
         try send(commandBytes: [
             AuraCommand,
             0x40,
-            (apply ? 0x80 : 0x00) | channel,
+            (apply ? 0x80 : 0x00) | hwDirect(channel),
             startLED,
             UInt8(rgbs.count)
         ] + rgbs.flatMap { [$0.r, $0.g, $0.b] })
@@ -701,6 +810,8 @@ public class AuraUSBController {
 
         let data = Data(bytes: report, count: reportLength)
         lastConfigData = data
+        try setGen1()
+        refreshChannelLayout()
         return AuraUSBDeviceConfiguration(data: data)
     }
 
@@ -723,27 +834,36 @@ public class AuraUSBController {
         return s.trimmingCharacters(in: .whitespaces)
     }
     
+    /// 0x35 = AURA_MAINBOARD_CONTROL_MODE_EFFECT（设置固件内置灯效模式，不是模式编号）。
+    /// 参数：byte2=硬件 effect 通道，byte3=0，byte4=shutdown，byte5=模式号
+    /// （0=关、1=静态、2=呼吸、…、11=光谱波浪、13=随机闪烁、14=音乐、0xFF=Direct）。
     private func setEffect(effect: AuraEffect, effectChannel: UInt8) throws {
+        try setEffectRaw(mode: UInt8(effect.rawValue), hardwareChannel: hwEffect(effectChannel))
+    }
+
+    private func setEffectRaw(mode: UInt8, hardwareChannel: UInt8) throws {
         try send(commandBytes: [
             AuraCommand,
             0x35,
-            effectChannel,
+            hardwareChannel,
             0x0,
             0x0,
-            UInt8(effect.rawValue),
+            mode,
         ])
     }
-    
+
+    /// 0x36 = AURA_MAINBOARD_CONTROL_MODE_EFFECT_COLOR。
+    /// OpenRGB Gen1 格式：byte2/3 = 16 位 LED 位掩码高/低字节，byte4=shutdown，
+    /// 颜色从 byte5 + 3*startLED 开始按 R,G,B 排列。
     private func setColors(_ rgbs: [CommandColor], startLED: UInt8, channel: UInt8, isFixed: Bool) throws {
         if rgbs.isEmpty { return }
-        
+        let mask: UInt16 = UInt16(((1 << rgbs.count) - 1) << Int(startLED))
         let padding = [UInt8](repeating: 0, count: Int(startLED) * 3)
-        
         try send(commandBytes: [
             AuraCommand,
             0x36,
-            channel,
-            isFixed ? 0xff : 0x0,
+            UInt8(mask >> 8),
+            UInt8(mask & 0xFF),
             0x0,
         ] + padding + rgbs.flatMap { [$0.r, $0.g, $0.b] })
     }
